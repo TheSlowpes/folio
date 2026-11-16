@@ -9,6 +9,48 @@ import (
 	"github.com/carlos7ags/folio/core"
 )
 
+// validatePNGPredictor validates dimensions before computing the row and pixel
+// strides used by the multi-component PNG decoder.
+func validatePNGPredictor(data []byte, parms *core.PdfDictionary) (int, int, error) {
+	values := map[string]int{"Colors": 1, "BitsPerComponent": 8, "Columns": 1}
+	for key := range values {
+		if obj := parms.Get(key); obj != nil {
+			num, ok := obj.(*core.PdfNumber)
+			if !ok {
+				return 0, 0, fmt.Errorf("invalid PNG %s", key)
+			}
+			value, ok := num.IntValueChecked()
+			if !ok || value <= 0 {
+				return 0, 0, fmt.Errorf("invalid PNG %s", key)
+			}
+			values[key] = value
+		}
+	}
+	colors, bits := values["Colors"], values["BitsPerComponent"]
+	switch bits {
+	case 1, 2, 4, 8, 16:
+	default:
+		return 0, 0, fmt.Errorf("unsupported PNG BitsPerComponent %d", bits)
+	}
+	columns := values["Columns"]
+	maxInt := int(^uint(0) >> 1)
+	if colors > (maxInt-7)/bits || columns > (maxInt-7)/(colors*bits) {
+		return 0, 0, fmt.Errorf("PNG row size overflows")
+	}
+	bpp := (colors*bits + 7) / 8
+	rowBytes := (columns*colors*bits + 7) / 8
+	rowSize := rowBytes + 1
+	if len(data)%rowSize != 0 {
+		return 0, 0, fmt.Errorf("truncated PNG predictor row")
+	}
+	for offset := 0; offset < len(data); offset += rowSize {
+		if data[offset] > 4 {
+			return 0, 0, fmt.Errorf("unsupported PNG row filter %d", data[offset])
+		}
+	}
+	return rowBytes, bpp, nil
+}
+
 // decodeTIFFPredictor reverses horizontal sample differences, modulo the
 // component depth. Rows are byte-aligned; padding bits are not samples.
 func decodeTIFFPredictor(data []byte, parms *core.PdfDictionary) ([]byte, error) {

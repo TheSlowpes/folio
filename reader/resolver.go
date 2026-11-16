@@ -501,9 +501,6 @@ func decompressStreamWithLimit(data []byte, dict *core.PdfDictionary, maxBytes i
 // This is commonly used with FlateDecode in xref streams and image data.
 func applyPredictor(data []byte, parms *core.PdfDictionary) ([]byte, error) {
 	predictor := 1
-	columns := 1
-	colors := 1
-	bpc := 8
 
 	if p := parms.Get("Predictor"); p != nil {
 		num, ok := p.(*core.PdfNumber)
@@ -515,22 +512,6 @@ func applyPredictor(data []byte, parms *core.PdfDictionary) ([]byte, error) {
 			return nil, fmt.Errorf("invalid Predictor")
 		}
 	}
-	if c := parms.Get("Columns"); c != nil {
-		if num, ok := c.(*core.PdfNumber); ok {
-			columns = num.IntValue()
-		}
-	}
-	if c := parms.Get("Colors"); c != nil {
-		if num, ok := c.(*core.PdfNumber); ok {
-			colors = num.IntValue()
-		}
-	}
-	if b := parms.Get("BitsPerComponent"); b != nil {
-		if num, ok := b.(*core.PdfNumber); ok {
-			bpc = num.IntValue()
-		}
-	}
-
 	if predictor == 1 {
 		return data, nil // no prediction
 	}
@@ -538,25 +519,11 @@ func applyPredictor(data []byte, parms *core.PdfDictionary) ([]byte, error) {
 		return decodeTIFFPredictor(data, parms)
 	}
 
-	// Sanitize hostile /Colors and /BitsPerComponent values.
-	if colors < 1 {
-		colors = 1
-	}
-	switch bpc {
-	case 1, 2, 4, 8, 16:
-	default:
-		bpc = 8
-	}
-
 	if predictor >= 10 && predictor <= 15 {
-		// PNG prediction: /Columns is samples per row, each sample is
-		// `colors` components of `bpc` bits. Guard against overflow from
-		// a hostile /Columns before computing the row stride.
-		if columns < 0 || colors > 64 || columns > (1<<28) {
-			return data, nil
+		rowBytes, bpp, err := validatePNGPredictor(data, parms)
+		if err != nil {
+			return nil, err
 		}
-		bpp := (colors*bpc + 7) / 8
-		rowBytes := (columns*colors*bpc + 7) / 8
 		return decodePNGPredictor(data, rowBytes, bpp)
 	}
 

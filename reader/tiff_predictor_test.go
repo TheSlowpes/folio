@@ -143,7 +143,7 @@ func TestFlateTIFFPredictor(t *testing.T) {
 			res := newResolver(input, nil, newMemoryTracker(MemoryLimits{}), StrictnessStrict)
 			stream := core.NewPdfStream(nil)
 			stream.Dict = dict
-			decoded, err := res.resolveStream(stream, 0)
+			decoded, err := res.resolveStream(stream, 0, 1, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +154,7 @@ func TestFlateTIFFPredictor(t *testing.T) {
 			if _, err := decompressStreamWithLimit(compressed.Bytes(), dict, 1024); err == nil || !strings.Contains(err.Error(), "truncated TIFF") {
 				t.Fatalf("predictor error was lost: %v", err)
 			}
-			if _, err := res.resolveStream(stream, 0); err == nil {
+			if _, err := res.resolveStream(stream, 0, 1, 0); err == nil {
 				t.Fatal("resolver lost predictor error")
 			}
 		})
