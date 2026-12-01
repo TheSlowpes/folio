@@ -485,6 +485,7 @@ func (r *PdfReader) parsePageTree(maxPages int) error {
 	}
 	walk := pageTreeWalk{
 		refs: make(map[int]bool), dicts: make(map[*core.PdfDictionary]bool),
+		activeRefs: make(map[int]bool), activeDicts: make(map[*core.PdfDictionary]bool),
 		remaining: maxNodes, maxPages: maxPages,
 	}
 	return r.collectPages(pagesRef, inherited{}, 1, &walk)
@@ -499,10 +500,12 @@ const (
 // Reference identities survive resolver cache eviction; dictionary identities
 // also detect repeated direct nodes.
 type pageTreeWalk struct {
-	refs      map[int]bool
-	dicts     map[*core.PdfDictionary]bool
-	remaining int
-	maxPages  int
+	refs        map[int]bool
+	dicts       map[*core.PdfDictionary]bool
+	remaining   int
+	maxPages    int
+	activeRefs  map[int]bool
+	activeDicts map[*core.PdfDictionary]bool
 }
 
 // inherited carries inheritable page tree attributes down the tree.
@@ -529,12 +532,16 @@ func (r *PdfReader) collectPages(obj core.PdfObject, inh inherited, depth int, w
 	walk.remaining--
 	if ref, ok := obj.(*core.PdfIndirectReference); ok {
 		if walk.refs[ref.Num()] {
-			if r.strictness != StrictnessStrict {
+			if r.strictness != StrictnessStrict && walk.activeRefs[ref.Num()] {
 				return nil
 			}
-			return fmt.Errorf("reader: page tree revisits object %d", ref.Num())
+			if r.strictness == StrictnessStrict {
+				return fmt.Errorf("reader: page tree revisits object %d (cycle or shared node)", ref.Num())
+			}
 		}
 		walk.refs[ref.Num()] = true
+		walk.activeRefs[ref.Num()] = true
+		defer delete(walk.activeRefs, ref.Num())
 	}
 	resolved, err := r.resolver.ResolveDeep(obj)
 	if err != nil {
@@ -545,12 +552,16 @@ func (r *PdfReader) collectPages(obj core.PdfObject, inh inherited, depth int, w
 		return nil // Preserve handling of non-dictionary Kids.
 	}
 	if walk.dicts[node] {
-		if r.strictness != StrictnessStrict {
+		if r.strictness != StrictnessStrict && walk.activeDicts[node] {
 			return nil
 		}
-		return fmt.Errorf("reader: page tree revisits dictionary")
+		if r.strictness == StrictnessStrict {
+			return fmt.Errorf("reader: page tree revisits dictionary (cycle or shared node)")
+		}
 	}
 	walk.dicts[node] = true
+	walk.activeDicts[node] = true
+	defer delete(walk.activeDicts, node)
 
 	// Update inheritable attributes from this node.
 	if mb := node.Get("MediaBox"); mb != nil {

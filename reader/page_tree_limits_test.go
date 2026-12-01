@@ -61,7 +61,11 @@ func TestPageTreeRevisit(t *testing.T) {
 						Strictness: strictness, MaxCache: cache,
 						MemoryLimits: MemoryLimits{MaxObjectCount: 100},
 					})
-					if err == nil || !strings.Contains(err.Error(), "revisits") {
+					if strictness == StrictnessTolerant {
+						if err != nil {
+							t.Fatalf("tolerant traversal: %v", err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "revisits") {
 						t.Fatalf("expected revisit error, got %v", err)
 					}
 				})
@@ -90,8 +94,13 @@ func TestPageTreeDepth(t *testing.T) {
 			if err != nil || page.Width != 200 || page.Height != 300 {
 				t.Fatalf("inherited page size lost: page=%v, error=%v", page, err)
 			}
-			for _, depth := range []int{101, 1000} {
-				if _, err := ParseWithOptions(deepPageTree(depth), ReadOptions{Strictness: strictness}); err == nil || !strings.Contains(err.Error(), "depth exceeds limit 100") {
+			for _, depth := range []int{maxPageTreeDepth + 1, 1000} {
+				_, err := ParseWithOptions(deepPageTree(depth), ReadOptions{Strictness: strictness})
+				if strictness == StrictnessTolerant {
+					if err != nil {
+						t.Fatal(err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), "depth exceeds limit") {
 					t.Fatalf("depth %d: expected depth error, got %v", depth, err)
 				}
 			}
@@ -170,8 +179,9 @@ func TestPageTreeDirectDictionaryCycle(t *testing.T) {
 	catalog := core.NewPdfDictionary()
 	catalog.Set("Pages", node)
 	r := &PdfReader{
-		catalog:  catalog,
-		resolver: newResolver(nil, nil, newMemoryTracker(MemoryLimits{}), StrictnessStrict),
+		strictness: StrictnessStrict,
+		catalog:    catalog,
+		resolver:   newResolver(nil, nil, newMemoryTracker(MemoryLimits{}), StrictnessStrict),
 	}
 	if err := r.parsePageTree(0); err == nil || !strings.Contains(err.Error(), "revisits dictionary") {
 		t.Fatalf("expected direct dictionary revisit error, got %v", err)

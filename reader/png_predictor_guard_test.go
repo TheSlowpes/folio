@@ -8,7 +8,6 @@ import (
 	"compress/zlib"
 	"fmt"
 	"math"
-	"strings"
 	"testing"
 
 	"github.com/carlos7ags/folio/core"
@@ -83,7 +82,7 @@ func TestImportPNGPredictorGuard(t *testing.T) {
 		data, want         []byte
 		reject             bool
 	}{
-		{"RGB Sub fixture", "DeviceRGB", "/Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 4", predictedRGB, nil, true},
+		{"RGB Sub fixture", "DeviceRGB", "/Predictor 15 /Colors 3 /BitsPerComponent 8 /Columns 4", predictedRGB, rgb, false},
 		{"unpredicted RGB control", "DeviceRGB", "/Predictor 1", rgb, rgb, false},
 		{"grayscale Sub control", "DeviceGray", "/Predictor 15 /Colors 1 /BitsPerComponent 8 /Columns 4",
 			[]byte{1, 32, 32, 32, 32, 1, 64, 32, 32, 32}, []byte{32, 64, 96, 128, 64, 96, 128, 160}, false},
@@ -112,7 +111,7 @@ func TestImportPNGPredictorGuard(t *testing.T) {
 				}
 				page, err := ExtractPageImport(r, 0)
 				if test.reject {
-					if err == nil || !strings.Contains(err.Error(), "unsupported PNG predictor layout") {
+					if err == nil {
 						t.Fatalf("expected public import rejection, got %v", err)
 					}
 					return

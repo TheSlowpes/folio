@@ -267,8 +267,8 @@ func TestApplyPredictorHostileValues(t *testing.T) {
 					t.Fatalf("applyPredictor panicked: %v", r)
 				}
 			}()
-			if _, err := applyPredictor(data, dict); err != nil {
-				t.Fatalf("applyPredictor: %v", err)
+			if _, err := applyPredictor(data, dict); err == nil {
+				t.Fatal("invalid PNG parameters must return an error")
 			}
 		})
 	}
