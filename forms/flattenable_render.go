@@ -215,13 +215,17 @@ func (f *FlattenableForm) appearances(ctx context.Context, edits map[string]stri
 				return nil, &FieldValueError{field.ID, ErrInvalidCheckboxValue}
 			}
 		} else {
+			// Check the byte bound before newline normalization can allocate.
+			if len(value) > f.options.MaxAnswerRunes*4 {
+				return nil, &FieldValueError{field.ID, ErrFieldValueTooLong}
+			}
 			value = strings.NewReplacer(
 				"\r\n",
 				"\n",
 				"\r",
 				"\n",
 			).Replace(value)
-			if len(value) > maxAnswer*4 || utf8.RuneCountInString(value) > field.MaxLength {
+			if len(value) > f.options.MaxAnswerRunes*4 || utf8.RuneCountInString(value) > field.MaxLength {
 				return nil, &FieldValueError{field.ID, ErrFieldValueTooLong}
 			}
 			for _, char := range value {

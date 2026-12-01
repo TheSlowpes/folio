@@ -9,12 +9,14 @@ import (
 )
 
 var (
-	ErrUnknownField          = errors.New("forms: unknown field ID")
-	ErrInvalidCheckboxValue  = errors.New("forms: checkbox value must be yes or no")
-	ErrFieldValueTooLong     = errors.New("forms: field value is too long")
-	ErrUnprintableFieldValue = errors.New("forms: field value contains unprintable characters")
-	ErrFieldValueDoesNotFit  = errors.New("forms: field value does not fit")
-	ErrFlattenedPDFTooLarge  = errors.New("forms: flattened PDF exceeds the size limit")
+	ErrInvalidFlattenableOptions = errors.New("forms: invalid flattenable options")
+	ErrTooManyFields             = errors.New("forms: field count exceeds the limit")
+	ErrUnknownField              = errors.New("forms: unknown field ID")
+	ErrInvalidCheckboxValue      = errors.New("forms: checkbox value must be yes or no")
+	ErrFieldValueTooLong         = errors.New("forms: field value is too long")
+	ErrUnprintableFieldValue     = errors.New("forms: field value contains unprintable characters")
+	ErrFieldValueDoesNotFit      = errors.New("forms: field value does not fit")
+	ErrFlattenedPDFTooLarge      = errors.New("forms: flattened PDF exceeds the size limit")
 )
 
 // FieldValueError identifies a value that cannot be painted in its widget.

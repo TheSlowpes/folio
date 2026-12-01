@@ -20,10 +20,34 @@ import (
 	"github.com/carlos7ags/folio/reader"
 )
 
+// Default limits used by ReadFlattenableForm and zero-valued FlattenableOptions.
 const (
-	maxFields = 200
-	maxAnswer = 4000
+	DefaultMaxFields      = 200
+	DefaultMaxAnswerRunes = 4000
 )
+
+// FlattenableOptions bounds field traversal and text values. Zero uses the
+// corresponding DefaultMax constant. Negative values are invalid. Positive
+// values may raise or lower these limits; parser, page, copy, and output limits
+// remain fixed. Text limits count Unicode code points, not bytes.
+type FlattenableOptions struct {
+	MaxFields      int
+	MaxAnswerRunes int
+}
+
+func (o FlattenableOptions) normalized() (FlattenableOptions, error) {
+	maxInt := int(^uint(0) >> 1)
+	if o.MaxFields < 0 || o.MaxFields > maxInt/4 || o.MaxAnswerRunes < 0 || o.MaxAnswerRunes > maxInt/4 {
+		return FlattenableOptions{}, ErrInvalidFlattenableOptions
+	}
+	if o.MaxFields == 0 {
+		o.MaxFields = DefaultMaxFields
+	}
+	if o.MaxAnswerRunes == 0 {
+		o.MaxAnswerRunes = DefaultMaxAnswerRunes
+	}
+	return o, nil
+}
 
 var (
 	ErrInvalidFormPDF   = errors.New("forms: invalid, protected, or unsupported PDF")
@@ -39,12 +63,17 @@ var (
 // FlattenableField describes an editable field read from an existing PDF.
 // Checkbox values are "yes" or "no".
 type FlattenableField struct {
-	ID        string
-	Label     string
-	Kind      string
-	Required  bool
-	Value     string
-	MaxLength int
+	ID       string
+	Label    string
+	Kind     string
+	Required bool
+	Value    string // effective starting value from /V, or /DV when /V is absent
+	// DefaultValue is the inherited /DV, independent of the effective starting
+	// Value from /V or, when /V is absent, /DV. HasDefaultValue distinguishes an
+	// absent default from an explicitly empty default.
+	DefaultValue    string
+	HasDefaultValue bool
+	MaxLength       int // effective text limit, the smaller of caller limit and /MaxLen
 }
 
 // FlattenableForm is an existing form whose values can be painted into pages.
@@ -53,6 +82,7 @@ type FlattenableForm struct {
 	fields  []FlattenableField
 	widgets map[*core.PdfDictionary]*widget
 	pages   []formPage
+	options FlattenableOptions
 }
 
 type widget struct {
@@ -71,13 +101,26 @@ type widget struct {
 // in the page annotations, fit inside the visible page, and can render their
 // starting values without clipping.
 func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, error) {
+	return ReadFlattenableFormWithOptions(ctx, data, FlattenableOptions{})
+}
+
+// ReadFlattenableFormWithOptions reads a form with caller-selected field and
+// answer limits. It never truncates values to satisfy a limit.
+func ReadFlattenableFormWithOptions(ctx context.Context, data []byte, options FlattenableOptions) (*FlattenableForm, error) {
+	options, err := options.normalized()
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	r, err := reader.ParseWithOptions(data, reader.ReadOptions{
 		Strictness: reader.StrictnessStrict, MaxPages: 40, MaxCache: 6000,
 		MemoryLimits: reader.MemoryLimits{
 			MaxStreamSize: 12 << 20, MaxTotalAlloc: 32 << 20, MaxObjectCount: 6000,
 		},
 	})
-	if err != nil || r.PageCount() == 0 || r.Version() >= "2" || hasAny(
+	if err != nil || r.Access() != reader.AccessNone || r.PageCount() == 0 || r.Version() >= "2" || hasAny(
 		r.Catalog(),
 		"OCProperties",
 		"NeedsRendering",
@@ -108,7 +151,8 @@ func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, er
 	}
 	result := &FlattenableForm{
 		reader: r, fields: []FlattenableField{}, widgets: map[*core.PdfDictionary]*widget{},
-		pages: make([]formPage, 0, r.PageCount()),
+		pages:   make([]formPage, 0, r.PageCount()),
+		options: options,
 	}
 	seen := map[*core.PdfDictionary]bool{}
 	ids := map[string]bool{}
@@ -117,7 +161,7 @@ func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, er
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if dict == nil || seen[dict] || depth > 16 || len(seen) >= maxFields*4 {
+		if dict == nil || seen[dict] || depth > 16 || len(seen) >= options.MaxFields*4 {
 			return errFieldType
 		}
 		seen[dict] = true
@@ -148,7 +192,7 @@ func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, er
 		if obj := dict.Get("Kids"); obj != nil {
 			resolved, err := r.ResolveObject(obj)
 			children, ok := resolved.(*core.PdfArray)
-			if err != nil || !ok || children.Len() > maxFields {
+			if err != nil || !ok || children.Len() > options.MaxFields*4 {
 				return errFieldType
 			}
 			for _, obj := range children.All() {
@@ -174,16 +218,19 @@ func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, er
 		if childFields != 0 && len(widgets) == 0 {
 			return nil
 		}
-		if childFields != 0 || len(widgets) == 0 || ids[id] || len(result.fields) >= maxFields {
+		if len(result.fields) >= options.MaxFields {
+			return ErrTooManyFields
+		}
+		if childFields != 0 || len(widgets) == 0 || ids[id] {
 			return errFieldType
 		}
 		tooltip, _ := r.ResolveObject(dict.Get("TU"))
-		field, err := attrs.field(id, pdfText(tooltip))
+		field, err := attrs.field(id, pdfText(tooltip), options.MaxAnswerRunes)
 		if err != nil {
 			return err
 		}
 		for _, node := range widgets {
-			if len(result.widgets) >= maxFields*4 || result.widgets[node] != nil {
+			if len(result.widgets) >= options.MaxFields*4 || result.widgets[node] != nil {
 				return errFieldType
 			}
 			w, err := readWidget(
@@ -225,7 +272,7 @@ func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, er
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, errFieldStyle
+		return nil, errors.Join(errFieldStyle, err)
 	}
 	return result, nil
 }
@@ -282,7 +329,7 @@ func (a fieldAttrs) apply(r *reader.PdfReader, d *core.PdfDictionary) (fieldAttr
 	return a, nil
 }
 
-func (a fieldAttrs) field(id, label string) (FlattenableField, error) {
+func (a fieldAttrs) field(id, label string, maxAnswerRunes int) (FlattenableField, error) {
 	if label == "" {
 		start := strings.NewReplacer(
 			".",
@@ -301,6 +348,7 @@ func (a fieldAttrs) field(id, label string) (FlattenableField, error) {
 		return FlattenableField{}, errFieldType
 	}
 	f := FlattenableField{ID: id, Label: label, Required: flags&FlagRequired != 0}
+	f.HasDefaultValue = a.defaultValue != nil
 	value := a.value
 	if value == nil {
 		value = a.defaultValue
@@ -312,25 +360,33 @@ func (a fieldAttrs) field(id, label string) (FlattenableField, error) {
 			f.Kind = "multiline"
 		}
 		f.Value = pdfText(value)
-		f.MaxLength = maxAnswer
+		f.DefaultValue = pdfText(a.defaultValue)
+		f.MaxLength = maxAnswerRunes
 		if a.maxLength > 0 {
-			f.MaxLength = min(maxAnswer, a.maxLength)
+			f.MaxLength = min(maxAnswerRunes, a.maxLength)
 		}
 	case a.kind == "Btn" && flags & ^(FlagRequired|FlagNoExport) == 0:
 		f.Kind = "checkbox"
-		f.Value = "no"
-		name := pdfName(value)
-		if name == "" {
-			// The form builder writes the current checkbox state as a string.
-			name = pdfText(value)
-		}
-		if name != "" && name != "Off" {
-			f.Value = "yes"
+		f.Value = checkboxValue(value)
+		if f.HasDefaultValue {
+			f.DefaultValue = checkboxValue(a.defaultValue)
 		}
 	default:
 		return FlattenableField{}, errFieldType
 	}
 	return f, nil
+}
+
+func checkboxValue(value core.PdfObject) string {
+	name := pdfName(value)
+	if name == "" {
+		// The form builder writes the current checkbox state as a string.
+		name = pdfText(value)
+	}
+	if name != "" && name != "Off" {
+		return "yes"
+	}
+	return "no"
 }
 
 // readWidget accepts ordinary rectangles, the Print flag, optional fill and
@@ -527,24 +583,10 @@ func pdfText(object core.PdfObject) string {
 		}
 		return string(utf16.Decode(runes))
 	}
-	// PDFDocEncoding differs from Latin-1 in these ranges (ISO 32000,
-	// Annex D). The other printable bytes use their Latin-1 code point.
-	special := []rune("•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž�€")
-	accents := []rune("˘ˇˆ˙˝˛˚˜")
-	var text strings.Builder
-	for _, char := range b {
-		switch {
-		case char >= 0x80 && char <= 0xA0:
-			text.WriteRune(special[char-0x80])
-		case char >= 0x18 && char <= 0x1F:
-			text.WriteRune(accents[char-0x18])
-		case char == 0x7f || char == 0xad:
-			text.WriteRune(unicode.ReplacementChar)
-		default:
-			text.WriteRune(rune(char))
-		}
-	}
-	return text.String()
+	// Reuse Folio's PDFDocEncoding, UTF-8 BOM, and legacy UTF-8 handling.
+	// The UTF-16 branch above preserves visible text after an incomplete
+	// language escape; the general decoder suppresses it until the next ESC.
+	return s.TextString()
 }
 
 // PDF 1.7 brackets its language and optional country codes with U+001B.
