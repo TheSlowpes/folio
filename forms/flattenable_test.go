@@ -51,9 +51,14 @@ func TestAcroFormDirectAndIndirectAttributes(t *testing.T) {
 	if second.Value != "Child default" {
 		t.Fatalf("child default did not replace parent default: %q", second.Value)
 	}
-	if _, err := indirect.Flatten(t.Context(), nil); err != nil {
+	if first.DefaultValue != "Child default" || !first.HasDefaultValue || second.DefaultValue != second.Value || !second.HasDefaultValue {
+		t.Fatalf("defaults must remain separate from current values: %+v", indirect.fields)
+	}
+	pdf, err := indirect.Flatten(t.Context(), nil)
+	if err != nil {
 		t.Fatalf("could not preview decoded defaults: %v", err)
 	}
+	assertVisibleAnswers(t, pdf, first.Value, second.Value)
 }
 
 func TestAcroFormRejectsEncryptedPDF(t *testing.T) {
@@ -88,6 +93,29 @@ func TestAcroFormRejectsUnsupportedFontAfterValidSelection(t *testing.T) {
 	))
 	if !errors.Is(err, errFieldStyle) {
 		t.Fatalf("mixed font selection returned %v, want unsupported formatting", err)
+	}
+}
+
+func TestFlattenablePDFTextDecoding(t *testing.T) {
+	utf16Text := func(text string) string {
+		data := []byte{0xfe, 0xff}
+		for _, unit := range utf16.Encode([]rune(text)) {
+			data = binary.BigEndian.AppendUint16(data, unit)
+		}
+		return string(data)
+	}
+	for _, test := range []struct{ name, raw, want string }{
+		{"PDFDocEncoding", "\x80\x93\x94\xa0", "•ﬁﬂ€"},
+		{"PDFDocEncoding accented text", "Garc\xeda", "García"},
+		{"UTF16 accented text", utf16Text("García"), "García"},
+		{"UTF16 language", utf16Text("\x1besMX\x1bGarcía"), "García"},
+		{"incomplete language", utf16Text("García\x1bes"), "García\x1bes"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := pdfText(core.NewPdfLiteralString(test.raw)); got != test.want {
+				t.Fatalf("pdfText = %q, want %q", got, test.want)
+			}
+		})
 	}
 }
 
@@ -157,7 +185,7 @@ func TestAcroFormWidgetStyle(t *testing.T) {
 	}
 }
 
-func attributeFixture(t *testing.T, indirect bool, appearance string, configureWidget func(*core.PdfDictionary, func(core.PdfObject) core.PdfObject)) []byte {
+func attributeFixture(t *testing.T, indirect bool, appearance string, configureWidget func(*core.PdfDictionary, func(core.PdfObject) core.PdfObject), configurePage ...func(*core.PdfDictionary)) []byte {
 	t.Helper()
 	writer := document.NewWriter("1.7")
 	value := func(obj core.PdfObject) core.PdfObject {
@@ -177,6 +205,9 @@ func attributeFixture(t *testing.T, indirect bool, appearance string, configureW
 		core.NewPdfInteger(500),
 		core.NewPdfInteger(500),
 	))
+	for _, configure := range configurePage {
+		configure(page)
+	}
 	pages.Set("Type", core.NewPdfName("Pages"))
 	pages.Set("Count", core.NewPdfInteger(1))
 	pages.Set("Kids", core.NewPdfArray(pageRef))
@@ -210,7 +241,7 @@ func attributeFixture(t *testing.T, indirect bool, appearance string, configureW
 			core.NewPdfInteger(400),
 			core.NewPdfInteger(bottom+30),
 		))
-		if configureWidget != nil && i == 0 {
+		if configureWidget != nil {
 			configureWidget(widget, value)
 		}
 		ref := writer.AddObject(widget)
