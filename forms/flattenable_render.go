@@ -527,20 +527,34 @@ func textWidth(widths []int, text string, size float64) float64 {
 	return float64(width) * size / 1000
 }
 
-func colorArray(obj core.PdfObject) []float64 {
+func colorArray(r *reader.PdfReader, obj core.PdfObject) ([]float64, error) {
+	obj, err := r.ResolveObject(obj)
+	if err != nil {
+		return nil, errFieldStyle
+	}
+	if obj == nil {
+		return nil, nil
+	}
+	if _, null := obj.(*core.PdfNull); null {
+		return nil, nil
+	}
 	arr, ok := obj.(*core.PdfArray)
-	if !ok || (arr.Len() != 1 && arr.Len() != 3 && arr.Len() != 4) {
-		return nil
+	if !ok || (arr.Len() != 0 && arr.Len() != 1 && arr.Len() != 3 && arr.Len() != 4) {
+		return nil, errFieldStyle
 	}
 	values := []float64{}
 	for _, obj := range arr.All() {
+		obj, err := r.ResolveObject(obj)
+		if err != nil {
+			return nil, errFieldStyle
+		}
 		n, ok := obj.(*core.PdfNumber)
 		if !ok || !finite(n.FloatValue()) || n.FloatValue() < 0 || n.FloatValue() > 1 {
-			return nil
+			return nil, errFieldStyle
 		}
 		values = append(values, n.FloatValue())
 	}
-	return values
+	return values, nil
 }
 
 func setWidgetColor(out *content.Stream, values []float64, stroke bool) {

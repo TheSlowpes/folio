@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -99,7 +100,8 @@ type widget struct {
 
 // ReadFlattenableForm accepts only supported fields whose widgets each appear once
 // in the page annotations, fit inside the visible page, and can render their
-// starting values without clipping.
+// starting values without clipping. Text values must be PDF strings, not
+// streams. Text appearances use Latin standard fonts with WinAnsi encoding.
 func ReadFlattenableForm(ctx context.Context, data []byte) (*FlattenableForm, error) {
 	return ReadFlattenableFormWithOptions(ctx, data, FlattenableOptions{})
 }
@@ -300,6 +302,10 @@ func (a fieldAttrs) apply(r *reader.PdfReader, d *core.PdfDictionary) (fieldAttr
 		if err != nil {
 			invalid = true
 		}
+		// A null dictionary entry is absent, including for inherited values.
+		if _, null := value.(*core.PdfNull); null {
+			return nil
+		}
 		return value
 	}
 	if v := get("FT"); v != nil {
@@ -355,6 +361,13 @@ func (a fieldAttrs) field(id, label string, maxAnswerRunes int) (FlattenableFiel
 	}
 	switch {
 	case a.kind == "Tx" && flags & ^(FlagRequired|FlagNoExport|FlagMultiline|FlagDoNotSpellCheck|FlagDoNotScroll) == 0:
+		for _, obj := range []core.PdfObject{value, a.defaultValue} {
+			if obj != nil {
+				if _, ok := obj.(*core.PdfString); !ok {
+					return FlattenableField{}, &FieldValueError{id, fmt.Errorf("%w: text values must be strings; stream values are unsupported", errFieldType)}
+				}
+			}
+		}
 		f.Kind = "text"
 		if flags&FlagMultiline != 0 {
 			f.Kind = "multiline"
@@ -435,8 +448,14 @@ func readWidget(r *reader.PdfReader, form, node *core.PdfDictionary, attrs field
 		if rotation, _ := resolve(mk.Get("R")).(*core.PdfNumber); rotation != nil && rotation.IntValue() != 0 {
 			return nil, errFieldStyle
 		}
-		w.background = colorArray(resolve(mk.Get("BG")))
-		w.border = colorArray(resolve(mk.Get("BC")))
+		w.background, err = colorArray(r, mk.Get("BG"))
+		if err != nil {
+			return nil, err
+		}
+		w.border, err = colorArray(r, mk.Get("BC"))
+		if err != nil {
+			return nil, err
+		}
 		if len(w.border) != 0 {
 			w.borderWidth = 1
 		}
@@ -495,6 +514,10 @@ func readDefaultAppearance(r *reader.PdfReader, form *core.PdfDictionary, da str
 			}
 			if name == "Helv" {
 				name = "Helvetica"
+			}
+			// The appearance writer encodes and measures text as WinAnsi.
+			if name == "Symbol" || name == "ZapfDingbats" {
+				return nil, 0, nil, errFieldStyle
 			}
 			var candidate *font.Standard
 			for _, standard := range font.StandardFonts() {
