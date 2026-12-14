@@ -22,12 +22,13 @@ import (
 type formPage struct {
 	info      *reader.PageInfo
 	resources *core.PdfDictionary
+	group     core.PdfObject
 	contents  []core.PdfObject
 	widgets   []*widget
 }
 
 // readPages associates field widgets with their actual page annotations. Page
-// content and resources are the only source objects we carry into the output.
+// content, resources, and transparency groups are carried into the output.
 func (f *FlattenableForm) readPages(ctx context.Context) error {
 	r := f.reader
 	walk := objectBudget{r: r, visited: map[int]bool{}}
@@ -40,7 +41,6 @@ func (f *FlattenableForm) readPages(ctx context.Context) error {
 		if err != nil || hasAny(
 			p.Dict(),
 			"AA",
-			"Group",
 			"UserUnit",
 			"PresSteps",
 			"VP",
@@ -48,6 +48,12 @@ func (f *FlattenableForm) readPages(ctx context.Context) error {
 			return errInvalidPDF
 		}
 		page := formPage{info: p, contents: []core.PdfObject{}, widgets: []*widget{}}
+		if group := p.Dict().Get("Group"); group != nil {
+			if !walk.check(ctx, group, 0) || !supportedPageGroup(r, group) {
+				return errInvalidPDF
+			}
+			page.group = group
+		}
 		page.resources, err = inheritedResources(r, p.Dict())
 		if err != nil || !walk.check(ctx, page.resources, 0) {
 			return errInvalidPDF
@@ -93,6 +99,45 @@ func (f *FlattenableForm) readPages(ctx context.Context) error {
 		return errFieldStyle
 	}
 	return nil
+}
+
+// supportedPageGroup accepts only standard device blending spaces. Named
+// resource spaces, calibrated spaces, and extensions need separate validation.
+// The caller checks the entire object graph against the shared copy budget first.
+func supportedPageGroup(r *reader.PdfReader, obj core.PdfObject) bool {
+	d := pdfDict(r, obj)
+	if d == nil {
+		return false
+	}
+	subtype := false
+	for key, raw := range d.All() {
+		value, err := r.ResolveObject(raw)
+		if err != nil {
+			return false
+		}
+		switch key {
+		case "Type":
+			if pdfName(value) != "Group" {
+				return false
+			}
+		case "S":
+			if pdfName(value) != "Transparency" {
+				return false
+			}
+			subtype = true
+		case "CS":
+			if !slices.Contains([]string{"DeviceGray", "DeviceRGB", "DeviceCMYK"}, pdfName(value)) {
+				return false
+			}
+		case "I", "K":
+			if _, ok := value.(*core.PdfBoolean); !ok {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return subtype
 }
 
 func inheritedResources(r *reader.PdfReader, d *core.PdfDictionary) (*core.PdfDictionary, error) {
@@ -301,6 +346,13 @@ func (f *FlattenableForm) Flatten(ctx context.Context, edits map[string]string) 
 		page.Set("Type", core.NewPdfName("Page"))
 		page.Set("Parent", pagesRef)
 		page.Set("Rotate", core.NewPdfInteger(p.info.Rotate))
+		if p.group != nil {
+			group, err := copier.CopyObject(p.group)
+			if err != nil {
+				return nil, errInvalidPDF
+			}
+			page.Set("Group", group)
+		}
 		for _, box := range []struct {
 			name string
 			rect reader.Box
